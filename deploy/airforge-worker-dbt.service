@@ -1,0 +1,40 @@
+# AirForge dbt worker fleet: the same worker code as airforge-worker.service,
+# configured by /etc/airforge/worker-dbt.env to drain one queue with the dbt
+# job image (airforge/job-dbt). See deploy/DEPLOY.md, "A dbt worker fleet".
+#
+# Install: `sudo bash deploy/install.sh --with-dbt`, fill in
+# /etc/airforge/worker-dbt.env, then
+#   systemctl enable --now airforge-worker-dbt
+
+[Unit]
+Description=AirForge dbt worker fleet
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+
+[Service]
+Type=simple
+User=airforge
+Group=airforge
+WorkingDirectory=/opt/airforge/air_forge_execution
+EnvironmentFile=/etc/airforge/worker-dbt.env
+ExecStart=/opt/airforge/air_forge_execution/.venv/bin/python main.py
+Restart=always
+RestartSec=3
+
+# A dbt run may take as long as the backend's DBT_RUN_TIMEOUT_SECONDS (1800 by
+# default); a redeploy lets an in-flight run finish before SIGKILL.
+TimeoutStopSec=1900
+KillSignal=SIGTERM
+
+MemoryMax=1G
+MemorySwapMax=0
+
+StateDirectory=airforge
+StateDirectoryMode=0750
+
+ProtectHome=true
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

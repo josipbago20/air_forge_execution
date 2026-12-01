@@ -163,6 +163,91 @@ To widen the pre-baked set, edit [`job-base.Dockerfile`](job-base.Dockerfile),
 rebuild (`docker build -t airforge/job-base:latest -f deploy/job-base.Dockerfile
 deploy`), and restart the service.
 
+## A dbt worker fleet
+
+AirForge runs a customer's dbt project (a git repository of dbt models attached
+to a PostgreSQL, ClickHouse or BigQuery data source) on workers whose job image
+has dbt. That is a **second worker deployment** of this same code, draining one
+AirForge queue with a different image and larger caps. The shared Playground
+fleet is unchanged and never runs dbt.
+
+How a dbt run works: the backend queues a run of the dbt project's hidden
+system pipeline on that queue. Its only file is `dbt_runner.py`, written and
+republished by the backend; the worker runs it like any entrypoint, in the
+same sandbox (read-only root, `/work`, 256 MB `/tmp`, the run token as the only
+credential). The runner downloads the dbt project files from the backend — the
+deploy key of the customer's repository never enters a job — fetches the
+database credentials over the run token, writes `profiles.yml` under `/tmp`,
+runs dbt with its `target`, log and package folders under `/work`, and
+uploads `manifest.json` and `run_results.json` back to the backend.
+
+**The image.** [`job-dbt.Dockerfile`](job-dbt.Dockerfile) builds on
+`airforge/job-base` (through `ARG BASE`) and adds `git` (for `dbt deps`) and
+dbt in its own virtualenv at `/opt/dbt`, linked onto the path: `dbt-core`
+1.12.7 with `dbt-postgres` 1.11.0, `dbt-clickhouse` 1.10.4 and `dbt-bigquery`
+1.12.4, world-readable (jobs run as an arbitrary uid). No entrypoint; `python`
+and `uv` stay the base image's. The image is about 2 GB, against 925 MB for the
+base; most of the difference is what `dbt-bigquery` pulls in.
+
+**Install** on the droplet (or a separate one pointed at the same backend):
+
+```bash
+sudo bash deploy/install.sh --with-dbt
+```
+
+This builds `airforge/job-dbt:latest` after the base image, installs
+`airforge-worker-dbt.service` and creates `/etc/airforge/worker-dbt.env` from
+[`worker-dbt.env.example`](worker-dbt.env.example) if it does not exist.
+Without `--with-dbt` the installer does exactly what it did before.
+
+**Configure** `/etc/airforge/worker-dbt.env`:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| `WORKER_QUEUE_ID` | The queue picked on the dbt project in the web app | The fleet drains that queue only. The Playground queue is refused for dbt projects. |
+| `WORKER_JOB_IMAGE` | `airforge/job-dbt:latest` | The image with dbt. |
+| `WORKER_JOB_MEMORY` | `2g` (raise for large projects) | dbt parses the whole project in memory. Measured in the sandbox: about 200 MB peak for a small project; 2g is headroom. |
+| `WORKER_AUTOSCALE` | `false` | Autoscale reads the shared pool's queue depth, not this queue's. |
+| `WORKER_POOL_SIZE` | `1` or more | One dbt run at a time per dbt project; size by dbt projects on the queue. |
+| `WORKER_INSTANCE_ID` | `dbt` | Required when both fleets share a Docker engine; give `worker.env` its own id too (e.g. `pool`). Each fleet's startup cleanup removes only its own labelled run containers. |
+| `WORKER_KILL_GRACE_SECONDS` | `5` or more | On cancel or timeout the runner sends dbt SIGINT, waits at most 2 s, kills it and uploads what dbt wrote, inside this grace. |
+
+Then fold the dbt pool into the sizing rule: `airforge-jobs.slice`'s
+`MemoryMax` must cover both fleets (`3 × 512m + 1 × 2g` on a host with room
+for it), so a 2 GB droplet cannot carry both; use a larger droplet or a second
+one.
+
+**Start it:**
+
+```bash
+sudo systemctl enable --now airforge-worker-dbt
+journalctl -u airforge-worker-dbt -f
+```
+
+The backend refuses a sync with `dbt_queue_offline` while no worker of the
+queue has a fresh heartbeat, so a fleet that is down shows up at once instead
+of leaving runs queued.
+
+**Network.** dbt reaches the customer's database from inside the job
+container, and `dbt deps` reaches the dbt package hub and git hosts. An
+isolated install needs a package mirror; a private package needs a credential
+AirForge does not have.
+
+**Update:** `git pull`, `sudo bash deploy/install.sh --with-dbt`, `sudo
+systemctl restart airforge-worker-dbt`. The runner itself ships with the
+backend, not with this repository.
+
+**Known limits.**
+
+- Cancelling or timing out a dbt run stops dbt, but on ClickHouse a statement
+  dbt already sent keeps running on the server: an `INSERT … SELECT` finished
+  40 s after the run was killed and wrote its rows. PostgreSQL cancels the
+  query.
+- The dbt image was proven with Docker's default runtime only. Check it under
+  gVisor (`runsc`) on the droplet before customer runs: with
+  `docker run --rm --runtime=runsc airforge/job-dbt:latest dbt --version`, then
+  a sync from the web app.
+
 ## Resource limits & isolation
 
 - **Per run:** `--memory` (hard cap, OOM-killed inside its own cgroup),
@@ -225,3 +310,6 @@ the backend and the dashboard, not here.
 | User code can't reach the backend `/runtime` API | `BACKEND_URL` is `127.0.0.1` or otherwise not routable from inside the container |
 | `--cgroup-parent` errors | Docker not on the systemd cgroup driver (re-run the installer) or the slice isn't started |
 | Runs OOM immediately | `WORKER_JOB_MEMORY` too low for the workload, or the aggregate slice cap is saturated |
+| dbt sync refused with `dbt_queue_offline` | `airforge-worker-dbt` is not running, or its `WORKER_QUEUE_ID` is not the dbt project's queue |
+| A dbt run fails at `dbt: not found` | The dbt fleet runs `airforge/job-base` instead of `airforge/job-dbt` (`WORKER_JOB_IMAGE`) |
+| Starting one fleet kills the other's runs | Both fleets share a Docker engine without distinct `WORKER_INSTANCE_ID`s |

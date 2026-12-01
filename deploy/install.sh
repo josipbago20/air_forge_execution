@@ -4,17 +4,28 @@
 #
 # Run as root, from the cloned repo:
 #     sudo bash deploy/install.sh
+#     sudo bash deploy/install.sh --with-dbt   # also the dbt fleet (see DEPLOY.md)
 #
 # Idempotent: safe to re-run after pulling new code (it rebuilds the venv +
-# image and reinstalls the units, but never overwrites /etc/airforge/worker.env).
+# image and reinstalls the units, but never overwrites /etc/airforge/worker.env
+# or /etc/airforge/worker-dbt.env).
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
+
+WITH_DBT=0
+for arg in "$@"; do
+  case "$arg" in
+    --with-dbt) WITH_DBT=1 ;;
+    *) echo "Unknown option: $arg (known: --with-dbt)"; exit 1 ;;
+  esac
+done
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_USER=airforge
 APP_HOME=/opt/airforge
 APP_DIR="$APP_HOME/air_forge_execution"
 IMAGE=airforge/job-base:latest
+DBT_IMAGE=airforge/job-dbt:latest
 
 log() { echo -e "\n\033[1;36m==> $*\033[0m"; }
 
@@ -88,14 +99,27 @@ sudo -u "$APP_USER" "$APP_DIR/.venv/bin/pip" install --quiet -r "$APP_DIR/requir
 log "Building the base job image ($IMAGE)…"
 docker build -t "$IMAGE" -f "$APP_DIR/deploy/job-base.Dockerfile" "$APP_DIR/deploy"
 
+if [[ "$WITH_DBT" == "1" ]]; then
+  log "Building the dbt job image ($DBT_IMAGE) on top of $IMAGE…"
+  docker build -t "$DBT_IMAGE" --build-arg "BASE=$IMAGE" \
+      -f "$APP_DIR/deploy/job-dbt.Dockerfile" "$APP_DIR/deploy"
+fi
+
 log "Installing systemd units…"
 install -m 0644 "$APP_DIR/deploy/airforge-jobs.slice"     /etc/systemd/system/airforge-jobs.slice
 install -m 0644 "$APP_DIR/deploy/airforge-worker.service" /etc/systemd/system/airforge-worker.service
+if [[ "$WITH_DBT" == "1" ]]; then
+  install -m 0644 "$APP_DIR/deploy/airforge-worker-dbt.service" /etc/systemd/system/airforge-worker-dbt.service
+fi
 
 mkdir -p /etc/airforge
 if [[ ! -f /etc/airforge/worker.env ]]; then
   install -m 0600 "$APP_DIR/deploy/worker.env.example" /etc/airforge/worker.env
   NEEDS_EDIT=1
+fi
+if [[ "$WITH_DBT" == "1" && ! -f /etc/airforge/worker-dbt.env ]]; then
+  install -m 0600 "$APP_DIR/deploy/worker-dbt.env.example" /etc/airforge/worker-dbt.env
+  NEEDS_DBT_EDIT=1
 fi
 
 systemctl daemon-reload
@@ -107,3 +131,13 @@ if [[ "${NEEDS_EDIT:-0}" == "1" ]]; then
 fi
 echo "  2. systemctl enable --now airforge-worker"
 echo "  3. journalctl -u airforge-worker -f     # watch it register + claim"
+if [[ "$WITH_DBT" == "1" ]]; then
+  echo
+  echo "  dbt fleet ($DBT_IMAGE):"
+  if [[ "${NEEDS_DBT_EDIT:-0}" == "1" ]]; then
+    echo "  4. Edit /etc/airforge/worker-dbt.env  →  BACKEND_URL, WORKER_API_TOKEN, WORKER_QUEUE_ID"
+    echo "     (and give worker.env its own WORKER_INSTANCE_ID, e.g. pool)"
+  fi
+  echo "  5. systemctl enable --now airforge-worker-dbt"
+  echo "  6. journalctl -u airforge-worker-dbt -f"
+fi

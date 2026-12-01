@@ -89,6 +89,23 @@ WORKER_SANDBOX=false \
 
 The full sandbox/deploy knobs live in [`deploy/worker.env.example`](deploy/worker.env.example).
 
+## dbt runs
+
+A customer's dbt project runs on a **second fleet** of this same worker: one
+that drains a single queue (`WORKER_QUEUE_ID`) with the dbt job image
+(`WORKER_JOB_IMAGE=airforge/job-dbt:latest`, built from
+[`deploy/job-dbt.Dockerfile`](deploy/job-dbt.Dockerfile) on top of
+`airforge/job-base`), a larger `WORKER_JOB_MEMORY`, a fixed
+`WORKER_POOL_SIZE` (autoscale off) and its own `WORKER_INSTANCE_ID`. Nothing in
+`airforge_worker/` knows about dbt: a dbt run is an ordinary run whose bundle
+holds `dbt_runner.py`, a stdlib-only runner the backend writes. It downloads
+the project files and the database credentials over the run token, runs dbt
+with its folders under `/work`, and uploads `manifest.json` and
+`run_results.json` to the backend. Install and configure it with
+`sudo bash deploy/install.sh --with-dbt` and
+[`deploy/worker-dbt.env.example`](deploy/worker-dbt.env.example); see
+[`deploy/DEPLOY.md`](deploy/DEPLOY.md), "A dbt worker fleet".
+
 ## Resource metrics
 
 Every sandboxed run is one container in its own cgroup, so the kernel already
