@@ -14,6 +14,9 @@
 #   TMPDIR / WORKER_DEPS_CACHE_DIR  host paths mounted at the *same* path, since
 #                        the engine resolves bind mounts on the host
 #   WORKER_CONTAINER_RUNTIME=""  standard isolation where gVisor is not installed
+# The same image runs an install's dbt workers: `python -m dbt_fleets` instead of
+# the default command keeps one worker deployment per queue a dbt project names
+# (dbt_fleets.py; DEPLOY.md, "dbt fleets without a queue id").
 
 FROM docker:27-cli AS dockercli
 
@@ -25,11 +28,11 @@ FROM docker:27-cli AS dockercli
 # the right file and line.
 FROM python:3.11-slim AS code
 WORKDIR /app
-COPY main.py ./
+COPY main.py dbt_fleets.py ./
 COPY airforge_worker ./airforge_worker
 ARG AIRFORGE_SOURCELESS=1
 RUN if [ "$AIRFORGE_SOURCELESS" = "1" ]; then \
-        python -m compileall -q -b --invalidation-mode unchecked-hash /app/main.py /app/airforge_worker \
+        python -m compileall -q -b --invalidation-mode unchecked-hash /app/main.py /app/dbt_fleets.py /app/airforge_worker \
         && find /app -name '*.py' -delete; \
     fi
 

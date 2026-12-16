@@ -228,6 +228,28 @@ The backend refuses a sync with `dbt_queue_offline` while no worker of the
 queue has a fresh heartbeat, so a fleet that is down shows up at once instead
 of leaving runs queued.
 
+**dbt fleets without a queue id.** A dbt project names one of its AirForge
+project's own queues, so dbt projects in several AirForge projects need one
+fleet per queue. `python -m dbt_fleets` (in the worker image, beside
+`main.py`) saves carrying each queue's id into an environment file: it asks
+the backend which queues dbt projects name (`GET /api/v1/worker/dbt/queues`,
+the worker token, every `DBT_FLEET_POLL_SECONDS`) and keeps one unchanged
+worker deployment (`python -m main`) running per queue, each with that
+queue as its `WORKER_QUEUE_ID` and `<WORKER_INSTANCE_ID>-dbt-<queue id>` as
+its instance id. Everything else is the launcher's own environment, the same
+for every queue: `WORKER_JOB_IMAGE`, `WORKER_POOL_SIZE` (per queue),
+`WORKER_JOB_MEMORY`, the sandbox settings. A queue gets its fleet within one
+poll of a dbt project naming it; a queue no dbt project names any more has
+its fleet stopped after its current run; a fleet that exits is started again.
+SIGTERM is passed on to every fleet and the launcher waits for them, so the
+stop grace covers a running dbt run. The pool exporter is off in these fleets
+(several cannot share `WORKER_PROMETHEUS_PORT`). `airforge_worker/` is not
+involved. This is how the AirForge Console runs dbt workers (its `worker-dbt`
+service); a droplet with a single dbt queue can keep
+`airforge-worker-dbt.service` and a fixed `WORKER_QUEUE_ID`.
+`scripts/verify_dbt_fleets.py` checks the launcher with real processes and
+signals.
+
 **Network.** dbt reaches the customer's database from inside the job
 container, and `dbt deps` reaches the dbt package hub and git hosts. An
 isolated install needs a package mirror; a private package needs a credential
@@ -310,6 +332,6 @@ the backend and the dashboard, not here.
 | User code can't reach the backend `/runtime` API | `BACKEND_URL` is `127.0.0.1` or otherwise not routable from inside the container |
 | `--cgroup-parent` errors | Docker not on the systemd cgroup driver (re-run the installer) or the slice isn't started |
 | Runs OOM immediately | `WORKER_JOB_MEMORY` too low for the workload, or the aggregate slice cap is saturated |
-| dbt sync refused with `dbt_queue_offline` | `airforge-worker-dbt` is not running, or its `WORKER_QUEUE_ID` is not the dbt project's queue |
+| dbt sync refused with `dbt_queue_offline` | `airforge-worker-dbt` is not running, or its `WORKER_QUEUE_ID` is not the dbt project's queue. With `dbt_fleets`: the launcher is not running, or cannot reach the backend (its log says which) |
 | A dbt run fails at `dbt: not found` | The dbt fleet runs `airforge/job-base` instead of `airforge/job-dbt` (`WORKER_JOB_IMAGE`) |
 | Starting one fleet kills the other's runs | Both fleets share a Docker engine without distinct `WORKER_INSTANCE_ID`s |

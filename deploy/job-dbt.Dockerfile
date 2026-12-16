@@ -13,7 +13,9 @@
 # only file is the backend's dbt_runner.py, which downloads the project and
 # starts `dbt` as a command. Measured in the sandbox (docs/plans/dbt-support.md
 # in the backend, stage 0): about 200 MB peak for a small project, and nothing
-# written outside /work and /tmp. The on-prem console does not build it yet.
+# written outside /work and /tmp. An AirForge release builds it on its own
+# job-base (the console's scripts/release-images.sh), and the console runs it
+# through `python -m dbt_fleets` in its worker-dbt service.
 ARG BASE=airforge/job-base:latest
 FROM ${BASE}
 
