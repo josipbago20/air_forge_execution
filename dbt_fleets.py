@@ -247,6 +247,9 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(levelname)-8s [dbt-fleets] %(name)s: %(message)s",
     )
+    # The launcher asks every few seconds; one line per question would be most
+    # of this service's log. A failed question is logged by the launcher itself.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
     backend_url = os.environ.get("BACKEND_URL", "http://127.0.0.1:8001")
     token = os.environ.get("WORKER_API_TOKEN", "")
     Launcher(fetch=lambda: fetch_queues(backend_url, token)).run()
